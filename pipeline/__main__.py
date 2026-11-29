@@ -9,8 +9,8 @@
   all                    fetch + process + build everything, then check
   list                   show sources and builders
   serve                  serve web/ on http://127.0.0.1:8765
-  package                build taiwanciv.zip: the site to upload, with the source code inside
-                         as taiwanciv-source.zip
+  package                build koreaciv.zip: the site to upload, with the source code inside
+                         as koreaciv-source.zip
 
 --offline: never touch the network. core.fetch.OFFLINE is set, so download() of a
 cached file is a no-op and of a missing one (or any url_exists()) raises OfflineError,
@@ -26,10 +26,16 @@ import argparse
 import ast
 import functools
 import http.server
+import subprocess
 import sys
 import time
 from pathlib import Path
 from types import ModuleType
+
+# Windows: without UTF-8 mode, open()/read_text() and the console default to the ANSI code page (cp949 on Korean
+# Windows), which breaks on the UTF-8 sources and data. Re-run once under -X utf8 so every call site is covered.
+if __name__ == "__main__" and not sys.flags.utf8_mode:
+    sys.exit(subprocess.call([sys.executable, "-X", "utf8", "-m", "pipeline", *sys.argv[1:]]))
 
 from .build import BUILDERS
 from .core import fetch
