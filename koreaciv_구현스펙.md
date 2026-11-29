@@ -4,7 +4,7 @@
 
 ## 1. 개요
 
-koreaciv는 Karpathy의 [usaciv](https://karpathy.ai/usaciv/)(MIT)를 한반도 전체로 옮긴 정적 시각화 사이트다. 남한은 시군구 공식 통계로 원본 수준의 화면을 만든다. 북한은 위성·전지구 자료로 지형과 인구 분포를 남한과 같은 품질로 그린다. 결과물은 인터넷 PC에서 만들고, 국방망 PC로는 폴더째 옮겨 더블클릭으로 연다.
+koreaciv는 Karpathy의 [usaciv](https://karpathy.ai/usaciv/)(MIT)를 한반도 전체로 옮긴 정적 시각화 사이트다. 남한은 시군구 공식 통계로 원본 수준의 화면을 만든다. 북한은 위성·전지구 자료로 지형과 인구 분포를 남한과 같은 품질로 그린다. 자료를 공공 API와 공개 파일에서 받아 만들고, 결과물은 인터넷에서 웹 사이트로 쓴다.
 
 - **만드는 것**: 헥스 지형, 시도 경계, 도시 배너와 수확량, 렌즈, 자원·시설·불가사의, 도시 화면, 고문단, 자료 연감(Almanac).
 - **범위**: 남한 전역(제주·울릉도·독도 포함)과 북한 전역. 중국·러시아·일본 땅은 배경으로만 그린다.
@@ -22,20 +22,14 @@ koreaciv는 Karpathy의 [usaciv](https://karpathy.ai/usaciv/)(MIT)를 한반도 
 - 출처 관리: 내려받은 파일마다 URL·sha256·날짜가 매니페스트에 남고, Almanac에 그대로 나온다.
 
 ```
-[인터넷 PC]
  공개 자료 ──fetch──> data/raw/<id>/ ──process──> data/interim/<id>.json
                                                       │
                                                    builders
                                                       ▼
                                                web/data/*.json ──check (FAIL이면 중단)
                                                       │
-                     ┌────────────────────────────────┴───────────────┐
-                     ▼                                                ▼
-            web/ 그대로 (웹 공개용)                  pipeline package --intranet
-                                                    → koreaciv-내부망/ (app.js + data/*.js)
-                                                                      │ 자료 반입
-[국방망 PC]                                                            ▼
-                                                      index.html 더블클릭 (file://)
+                                                      ▼
+                                   web/ 그대로 정적 사이트 (pipeline package → koreaciv.zip)
 ```
 
 | 구분 | 그대로 쓴다 | 바꾼다 | 새로 만든다 |
@@ -65,7 +59,7 @@ koreaciv는 Karpathy의 [usaciv](https://karpathy.ai/usaciv/)(MIT)를 한반도 
 | 반지름 | 헥스 하나 | 한반도 육지 헥스 | 창 전체 헥스 | 판단 |
 | --- | --- | --- | --- | --- |
 | 25 km(원본) | 약 1,600 km² | 약 140 | 약 500 | 너무 거칠다 |
-| 4 km | 약 42 km² | 약 5,300 | 약 2만 | 내부망 PC가 느릴 때의 대안 |
+| 4 km | 약 42 km² | 약 5,300 | 약 2만 | 렌더링이 무거울 때의 대안 |
 | 3 km(기본) | 약 23 km² | 약 9,400 | 약 3.5만 | 시군구 대부분이 보인다 |
 | 2 km | 약 10 km² | 약 2.1만 | 약 7.9만 | 렌더링 부담이 대만판의 3.6배 |
 
@@ -101,7 +95,7 @@ koreaciv는 Karpathy의 [usaciv](https://karpathy.ai/usaciv/)(MIT)를 한반도 
 | [GHS-POP R2023A](https://registry.opendata.aws/ghs-pop/) | EU JRC | 남북 같은 기준의 인구밀도 렌즈, 북한 헥스 인구 | AWS S3(계정 불필요), CC BY 4.0. 3초 WGS84 격자, 2025년 시점 |
 | [geoBoundaries PRK](https://www.geoboundaries.org/api/current/gbOpen/PRK/ADM2/) | WFP·OCHA ROAP | 북한 도·시군 경계(ADM2 179개, 2019년 기준) | GeoJSON 직접 다운로드, CC BY 3.0 IGO |
 | [UNESCO 세계유산 목록](https://whc.unesco.org/en/list/) | UNESCO | 남북 공통 불가사의 | 공개 목록. 이용 조건은 구현 전에 확인 |
-| (선택) [Copernicus DEM GLO-30](https://registry.opendata.aws/copernicus-dem/) | ESA·Airbus | 헥스별 경사 통계. 착륙 가능지역 분석의 바탕 | 키 없음, 출처 표기 조건 |
+| (선택) [Copernicus DEM GLO-30](https://registry.opendata.aws/copernicus-dem/) | ESA·Airbus | 헥스별 경사 통계 | 키 없음, 출처 표기 조건 |
 | (선택) [VIIRS 야간 불빛](https://blackmarble.gsfc.nasa.gov/) | NASA Black Marble | 북한 경제활동 대리 렌즈 | Earthdata 무료 로그인 필요(키 정책 예외) |
 
 GHS-POP은 인구조사를 건물 분포로 나눈 모델 추정치다. 남한 도시 배너·수확량에는 쓰지 않고(공식 통계가 있다), 남북을 나란히 보는 렌즈에만 쓴다.
@@ -188,55 +182,25 @@ Food는 사는 곳 기준이고 나머지는 사업장 기준이다. 이 차이�
 
 ## 9. 의도적으로 뺄 것과 표기 원칙
 
-- **군사**: `military.json`은 대만판처럼 `OMITTED_DATA`로 빼고, 고문단의 군사 탭도 없앤다. OSM의 `military=*`, `landuse=military` 객체는 남북 모두 모든 레이어에서 걸러 낸다. `check`는 군사 태그 객체가 1건이라도 남으면 FAIL이다. 군사시설은 공개 자료가 아니고 표시 자체가 민감하다(대만판과 같은 판단). 국방망 반입 때 보안 검토에서 걸릴 부분을 처음부터 없앤다.
+- **군사**: `military.json`은 대만판처럼 `OMITTED_DATA`로 빼고, 고문단의 군사 탭도 없앤다. OSM의 `military=*`, `landuse=military` 객체는 남북 모두 모든 레이어에서 걸러 낸다. `check`는 군사 태그 객체가 1건이라도 남으면 FAIL이다. 군사시설은 공개 자료가 아니고 표시 자체가 민감하다(대만판과 같은 판단).
 - **추정치**: 북한 숫자는 전부 ≈ 표시와 출처·기준연도를 단다. null은 회색 「자료 없음」으로 두고 0으로 칠하지 않는다.
 - **명칭**: 남한은 현행 공식 명칭(강원특별자치도 등)을 쓴다. 북한은 현행 행정구역 이름을 한글로 쓰고, 패널에 「북한 행정구역」이라고 표기한다.
 - **바다 이름**: 동해·서해(황해)·남해는 지도 라벨 레이어에 한국어로 넣는다.
 - **남북 합산 금지**: 남북 GNI는 추정 기준이 달라 상단 막대에서 더하지 않는다.
 
-## 10. 내부망 배포 패키지
+## 10. 배포
 
-원본은 file://에서 그대로 열리지 않는다. `<script type="module">`과 `fetch('data/<name>.json')`(main.js)이 둘 다 file://에서 막힌다. 그래서 인터넷 PC에서 `pipeline package --intranet`으로 내부망 전용 폴더를 따로 만든다.
+인터넷 환경에서 웹 사이트로 쓴다. 공공데이터 API와 공개 파일을 받아야 하므로 자료 수집도 같은 인터넷 PC에서 한다.
 
-대만판 `web/js`에서 확인한 최신 기능은 아래와 같다.
-
-| 쓰는 기능 | 사용량 | 필요한 크롬 | 대응 |
-| --- | --- | --- | --- |
-| `?.` | 약 1,000곳 | 80 | esbuild target으로 낮춘다 |
-| `??` | 약 240곳 | 80 | 같음 |
-| ES 모듈, 동적 import | 전체 | file://에서 불가 | 한 파일로 묶는다 |
-| JSON fetch | 데이터 전체 | file://에서 불가 | `data/*.js` 스크립트로 바꾼다 |
-| `ctx.roundRect` | 16곳 | 99 | 작은 폴리필 |
-| OffscreenCanvas | 8곳 | 69 | 공유 이미지 전용. 없으면 그 기능만 끈다 |
-| ResizeObserver | 10곳 | 64 | 그대로 |
-| CSS flex `gap` | 다수 | 84 | 84 미만이면 margin 대체 CSS |
-| CSS `inset`, `backdrop-filter` | 몇 곳 | 87, 76 | 대체 CSS(모양만 조금 다르다) |
-
-패키지 구성:
-
-```
-koreaciv-내부망/
-  index.html   외부 주소·소셜 태그 없음, <script src="app.js">
-  app.js       esbuild로 묶은 한 파일 (--format=iife --target=chrome<버전>), 압축하지 않음
-  data/*.js    window.KCIV_DATA["cities"] = {...};
-  css/
-  README.txt   여는 법, 확인할 것
-```
-
-- **0단계**: 내부망 PC의 `chrome://version`(엣지는 `edge://version`) 버전 숫자를 확인해 target에 넣는다. 80 미만이면 멈추고 다시 정한다. ES5까지 낮추려면 Babel이 필요하고 일이 커진다.
-- **로더**: `loadJSON(name)`이 `location.protocol === 'file:'`이면 `<script src="data/<name>.js">`를 붙이고, onload에서 `window.KCIV_DATA[name]`을 돌려준다. 원래의 지연 로딩 순서는 그대로 둔다.
-- **압축 금지**: 반입 보안 검토와 메모장 수정을 위해 읽을 수 있는 코드로 둔다.
-- **네트워크 0**: 묶은 결과에 http(s) 요청 코드가 없어야 한다. Almanac의 출처 링크는 글자로만 보이게 한다.
-- **esbuild는 패키징 단계에서만**: 인터넷 PC에서 npx로 버전을 고정해 쓴다. 사이트 자체는 여전히 빌드 없이 돈다.
-- **검사**: Playwright로 file:// 주소를 열어 콘솔 오류 0건을 확인하고, 헥스 렌더·렌즈 전환·도시 클릭 화면을 찍어 본다. 가능하면 내부망과 같은 버전의 Chromium으로 한 번 더 연다.
-- **반입**: 폴더를 zip 하나로 옮긴다. 내부망 PC에서 풀고 `index.html`을 더블클릭한다. 설치는 없다.
-- **내부 전용 레이어 자리(선택)**: `data/internal_*.js`가 있으면 읽는 확장 슬롯만 둔다. 공개 저장소에는 아무것도 넣지 않는다. 나중에 착륙 가능지역 분석을 얹을 자리다.
+- **사이트**: `web/`이 그대로 정적 사이트다. 원본처럼 빌드 단계가 없고, `python -m pipeline package`가 만드는 `koreaciv.zip`을 정적 호스팅(GitHub Pages 등)에 올린다.
+- **브라우저**: 원본과 같이 최신 크롬·엣지·파이어폭스·사파리를 기준으로 한다. 구버전 대응은 하지 않는다.
+- **검사**: `python -m pipeline serve`로 열어 콘솔 오류 0건을 확인하고, 헥스 렌더·렌즈 전환·도시 클릭 화면을 찍어 본다.
 
 ## 11. 작업 순서와 완료 기준
 
 마일스톤마다 `check`에 FAIL이 없어야 다음으로 넘어가고, 끝날 때 커밋한다. 참고로 Karpathy는 원본을 Claude Code로 약 7시간에 만들었다고 밝혔다([기사](https://fourweekmba.com/ai-karpathy-had-claude-build-a-civilization-map-of-the-us/)).
 
-1. **M0 준비**: taiwanciv 포크, 이름·README 교체, `docs/PORTING_KO.md` 작성, 내부망 크롬 버전 확인.
+1. **M0 준비**: taiwanciv 포크, 이름·README 교체, `docs/PORTING_KO.md` 작성.
     - 완료: `uv run python -m pipeline serve`로 대만판이 그대로 뜬다.
 2. **M1 지도 바탕**: `kr_boundaries`, `kp_boundaries`, `kr_codes`, srtm15·worldcover·natural_earth 범위 변경, `KOREA_ALBERS`, `HEX_KM=3`, `ISLANDS_ALWAYS`.
     - 완료: 한반도 지형과 시도 경계가 그려지고 독도·마라도가 보인다. `check`에 육지 헥스 수와 헥스 없는 시군구 수가 나온다.
@@ -249,12 +213,11 @@ koreaciv-내부망/
 6. **M5 도시 화면과 고문단**: 도시 지구(LQ), 시민, 고문단(군사 제외), 북한 요약 창.
 7. **M6 한국어화와 Almanac**: UI 문구, `catalog_ko.py`, 렌즈 설명, 모든 숫자의 출처.
     - 완료: 화면에 중국어 문자열이 0건이다(`check`로 검사).
-8. **M7 내부망 패키지**: `package --intranet`, file:// 검사, 반입 시험.
-    - 완료: 내부망 PC에서 더블클릭으로 열리고 이동·확대·렌즈·검색이 된다.
+8. **M7 배포**: `package`, 정적 호스팅에 올리기.
+    - 완료: 올린 주소에서 이동·확대·렌즈·검색이 된다.
 
 ## 12. 시작 전에 정할 것
 
-- [ ] 내부망 PC 크롬·엣지 버전(`chrome://version`): 패키지 target이 된다
 - [ ] 헥스 반지름: 3 km(기본) 또는 4 km
 - [ ] 북한 표기: 북한 현행 행정구역(기본) 또는 이북5도 체계
 - [ ] 도시 배너: 시·군 전부(기본, 군은 작은 마을로) 또는 시만

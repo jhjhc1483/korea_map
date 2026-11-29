@@ -17,7 +17,7 @@ Karpathy의 usaciv(MIT)를 대만으로 옮긴 것이고, 그 규칙은 [PORTING
 | M4 시설·자원·불가사의 | OSM 교통, 발전소, 광산, 항만, 공항, 불가사의 | |
 | M5 도시 화면과 고문단 | 도시 지구(LQ), 시민, 고문단(군사 제외), 북한 요약 창 | |
 | M6 한국어화와 Almanac | UI 문구, `catalog_ko.py`, 렌즈 설명, 출처 | |
-| M7 내부망 패키지 | `package --intranet`, file:// 검사 | |
+| M7 배포 | `package`, 정적 호스팅에 올리기 | |
 
 M0 시점 기준선(대만판 자료 그대로): `python -m pipeline check` 결과 PASS 62 · WARN 3 · FAIL 0. 테스트 67개 중 66개가 늘
 통과하고, `test_builders.PlanningTest.test_staleness`는 Windows에서 가끔 실패한다(아래 개발 환경 메모).
@@ -45,7 +45,7 @@ M0 시점 기준선(대만판 자료 그대로): `python -m pipeline check` 결�
 | 항목 | 대만판 | 한국판 |
 | --- | --- | --- |
 | 투영(`core/geo.py`) | `TW_ALBERS` {22.5, 25.5, 24.0, 120.2} | `KOREA_ALBERS` {lat1 34.5, lat2 41.5, lat0 38.0, lon0 127.5} |
-| 헥스 반지름 | `HEX_KM` 2.0, 환경 변수 `TAIWANCIV_HEX_KM` | `HEX_KM` 3.0, 환경 변수 `KOREACIV_HEX_KM`(내부망 PC가 느리면 4.0) |
+| 헥스 반지름 | `HEX_KM` 2.0, 환경 변수 `TAIWANCIV_HEX_KM` | `HEX_KM` 3.0, 환경 변수 `KOREACIV_HEX_KM`(렌더링이 무거우면 4.0) |
 | `HEX_RADIUS` | 25 지도 단위 | 그대로(프런트엔드가 이 값에 맞춰져 있다) |
 | 지도 창 | 대만·펑후·진먼·마쭈 | 경도 124.0–132.2°E, 위도 32.9–43.2°N |
 | 주변 땅 | 푸젠 해안(foreign −2) | 중국·러시아·일본(foreign −2, Natural Earth) |
@@ -81,11 +81,10 @@ PORTING.md 규칙을 그대로 따른다. 코드에 데이터 숫자를 적지 �
   `landuse=military` 객체는 남북 모두 모든 레이어에서 걸러 내며, 1건이라도 남으면 `check`가 FAIL이다.
 - **원본 포크의 게임 모드**, 서버·실시간 자료, 근거 없는 북한 시군 경제 수치.
 
-## 내부망 패키지 (M7)
+## 배포 환경
 
-원본은 `<script type="module">`과 `fetch('data/*.json')` 때문에 file://에서 열리지 않는다. `pipeline package --intranet`이
-esbuild로 한 파일(`--format=iife`, 압축 없음)을 만들고 자료를 `data/*.js`(`window.KCIV_DATA[...]`)로 바꾼다. 자세한 내용은
-구현 스펙 10절에 있다. esbuild는 이 패키징 단계에서만 쓰고, 사이트 자체는 계속 빌드 없이 돈다.
+인터넷 환경에서 웹 사이트로 쓴다(구현 스펙 10절). file:// 실행이나 구버전 브라우저 대응은 하지 않고,
+`pipeline package`가 만드는 정적 사이트를 그대로 올린다.
 
 ## 개발 환경 메모 (Windows)
 
