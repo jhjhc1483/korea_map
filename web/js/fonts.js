@@ -12,5 +12,6 @@ export const SANS =
 export const LABEL =
   '"Palatino Linotype", Palatino, "Book Antiqua", Georgia, "PingFang TC", "Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif';
 
-/** True for a string with Chinese (or other CJK) characters: such text takes no uppercase, small caps or Latin tracking. */
-export const isCJK = (s) => /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(String(s ?? ""));
+/** True for a string with Chinese, Korean (Hangul) or other CJK characters: such text takes no uppercase, small caps or
+ * Latin tracking. */
+export const isCJK = (s) => /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(String(s ?? ""));

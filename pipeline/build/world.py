@@ -9,17 +9,27 @@ from __future__ import annotations
 import math
 from collections import Counter
 
-from ..core.geo import HEX_KM, HEX_RADIUS, SCALE, MapProjection, ScaledAlbers, Shape, ShapeIndex
+from ..core.geo import HEX_KM, HEX_RADIUS, MAP_WINDOW, SCALE, MapProjection, Shape, ShapeIndex
 from ..core.hexgrid import SQRT3, HexGrid
 from ..core.store import load_interim, save_interim, write_web
 
-REQUIRES = ["tw_boundaries", "natural_earth", "srtm15", "worldcover", "tw_rivers"]
+REQUIRES = ["kr_boundaries", "kp_boundaries", "natural_earth", "srtm15", "worldcover", "osm_rivers"]
 PRODUCES = ["_world", "world.json"]
 
 # Map units, not km: the map is real km × SCALE (core/geo.py), so a 25-unit hex is HEX_KM km across its corners.
 HEX_RADIUS_KM = HEX_RADIUS
-MARGIN_KM = 200.0
-FOREIGN_SKIP = {"Taiwan"}  # Natural Earth's own Taiwan outline: the county outlines decide Taiwan's land
+MARGIN_KM = 0.0  # MAP_WINDOW already has sea around the peninsula
+
+# Islands smaller than a hex (or too narrow to win the 7-point vote) that the map always shows: which ones is a
+# choice; where they are comes from the boundary file. Each names its 행정동 (행정기관코드) and which of that
+# 행정동's rings is the island: "largest", or "farthest" from the largest (Dokdo from Ulleungdo, Marado from Jeju).
+ISLANDS_ALWAYS = [
+    ("독도", "4794025000", "farthest"),  # 경상북도 울릉군 울릉읍
+    ("마라도", "5013025000", "farthest"),  # 제주특별자치도 서귀포시 대정읍
+    ("가거도", "1287036000", "farthest"),  # 전남광주통합특별시 신안군 흑산면
+    ("백령도", "2872033000", "largest"),  # 인천광역시 옹진군 백령면
+    ("연평도", "2872038000", "largest"),  # 인천광역시 옹진군 연평면
+]
 
 # Cell owner codes (besides state index >= 0)
 WATER, FOREIGN = -1, -2
@@ -30,56 +40,59 @@ LAND, OCEAN, COAST, LAKE = range(4)
 TIDAL_SEA_SHARE = 0.5  # share of ETOPO samples below 0 m that keeps a sea-centred hex as water
 COAST_DEPTH_M = -200
 WATER_TABLE = [
-    {"id": LAND, "name": "陸地", "rule": "六角格的 7 個取樣點（中心＋6 個）中至少 4 個落在內政部縣市界或 Natural Earth 國界內；但若中心在海上且 SRTM15+ 平均高程不高於海平面，或至少一半 SRTM15+ 樣本在海平面以下，則維持水域（潟湖與潮間帶）。"},
-    {"id": OCEAN, "name": "外海", "color": "#1b4266", "rule": "水深超過 200 m 且不與陸地相鄰的海域。"},
-    {"id": COAST, "name": "近海", "color": "#2d6d97", "rule": "與陸地格相鄰，或水深淺於 200 m（SRTM15+ 平均）的海域。"},
-    {"id": LAKE, "name": "湖泊", "color": "#3a80b0", "rule": "水域格（7 個取樣點多數不在陸地上），且落在 Natural Earth 1:50m 湖泊內的點多於海上的點，或高於海平面。"},
+    {"id": LAND, "name": "육지", "rule": "헥스의 표본점 7개(중심 + 6개) 중 4개 이상이 남북 행정구역 경계나 Natural Earth 국경 안에 든다. 단, 중심이 바다이고 SRTM15+ 평균 고도가 해수면 이하이거나 SRTM15+ 표본의 절반 이상이 해수면 아래면 물로 둔다(갯벌과 만)."},
+    {"id": OCEAN, "name": "먼바다", "color": "#1b4266", "rule": "수심이 200 m보다 깊고 육지와 맞닿지 않은 바다."},
+    {"id": COAST, "name": "연안", "color": "#2d6d97", "rule": "육지 헥스와 맞닿았거나 수심이 200 m보다 얕은(SRTM15+ 평균) 바다."},
+    {"id": LAKE, "name": "호수", "color": "#3a80b0", "rule": "물 헥스(표본점 대부분이 육지 밖)이면서 Natural Earth 1:10m 호수 안의 점이 바다 점보다 많거나 해수면보다 높은 곳."},
 ]
 
 WATER_NOTE = (
-    "內政部縣市界（taiwan-atlas）與 Natural Earth 1:50m 國界（福建沿岸）並不完全接合。SRTM15+ 平均高程高於海平面"
-    "（且不到一半樣本在海平面以下）的海上六角格，若 6 個鄰格中至少 4 個是陸地，或同時接觸臺灣與境外陸地，就改為陸地，"
-    "歸屬鄰格多數的所屬單位。寬度不到半格的水庫算陸地。中心在海上且 SRTM15+ 平均高程不高於海平面、或至少一半樣本在海平面"
-    "以下的格子，維持水域（潟湖與潮間帶）。海上六角格的高程是其海平面以下 SRTM15+ 樣本的平均（即水深）。東沙與南沙"
-    "（高雄市旗津區）在地圖範圍外。"
+    "남한 행정동 경계(SGIS, admdongkor), 북한 행정구역 경계(OCHA COD-AB), Natural Earth 1:10m 국경(중국·러시아·일본)은 "
+    "서로 꼭 맞물리지 않는다. SRTM15+ 평균 고도가 해수면보다 높고(표본의 절반 미만이 해수면 아래) 이웃 6칸 중 4칸 이상이 "
+    "육지이거나 국내 땅과 외국 땅에 함께 닿은 바다 헥스는 육지로 바꾸고, 이웃 육지의 다수 소속을 따른다. 폭이 반 칸이 안 되는 "
+    "저수지는 육지로 친다. 중심이 바다이고 평균 고도가 해수면 이하이거나 표본의 절반 이상이 해수면 아래인 헥스는 물로 둔다"
+    "(갯벌과 만). 바다 헥스의 고도는 해수면 아래 SRTM15+ 표본의 평균(수심)이다. 헥스보다 작은 섬은 보통 육지가 되지 못하므로, "
+    f"고른 섬({', '.join(n for n, _, _ in ISLANDS_ALWAYS)})은 경계 파일에서 위치를 구해 그 헥스를 섬으로 만든다. "
+    "해상 경계선은 그리지 않는다."
 )
 
 FLAT, HILLS, MOUNTAINS, PEAKS = range(4)
 LAND_MIN_ALT_M = -100  # ETOPO samples below this inside a land hex are treated as sea floor
-MOUNTAIN_MIN_M = 1000  # Taiwan's official landform classes: plains < 100 m, hills 100-1,000 m, mountains above
+MOUNTAIN_MIN_M = 1000
+PEAK_MIN_M = 1600  # the 개마고원 and the 백두산·관모봉 ranges; no 3 km hex in the south averages this high
 RELIEF_TABLE = [
-    {"id": FLAT, "name": "平原", "rule": "既非丘陵也非山地：平原，以及地勢高但平坦（高程起伏小於 30 m）的台地。"},
-    {"id": HILLS, "name": "丘陵", "rule": "格內高程標準差 ≥ 85 m，或平均高程 ≥ 100 m 且標準差 ≥ 30 m。"},
-    {"id": MOUNTAINS, "name": "山地", "rule": f"平均高程 ≥ {MOUNTAIN_MIN_M:,} m（官方山地門檻），或高程標準差 ≥ 260 m。"},
-    {"id": PEAKS, "name": "高山", "rule": "平均高程 ≥ 2,700 m（高山帶）。"},
+    {"id": FLAT, "name": "평지", "rule": "구릉도 산지도 아닌 곳: 평야, 그리고 높지만 평평한(고도 퍼짐 30 m 미만) 고원."},
+    {"id": HILLS, "name": "구릉", "rule": "헥스 안 고도 표준편차 ≥ 85 m, 또는 평균 고도 ≥ 100 m이면서 표준편차 ≥ 30 m."},
+    {"id": MOUNTAINS, "name": "산지", "rule": f"평균 고도 ≥ {MOUNTAIN_MIN_M:,} m, 또는 고도 표준편차 ≥ 260 m."},
+    {"id": PEAKS, "name": "고산", "rule": f"평균 고도 ≥ {PEAK_MIN_M:,} m(개마고원, 백두산·관모봉 일대)."},
 ]
 RELIEF_NOTE = (
-    f"取自 SRTM15+ 樣本（15 角秒，間距約 460 m，每格約 {round(2.598 * HEX_KM**2 / 0.21)} 個），只用高程 ≥ -100 m 的樣本，"
-    "海灣與海床不計；若沒有樣本符合則全部採用。水域格一律為平原。"
+    f"SRTM15+ 표본(15초 격자를 한 칸씩 건너 30초 간격, 헥스마다 약 {round(2.598 * HEX_KM**2 / (0.926 * 0.73))}개)에서 "
+    "고도 -100 m 이상인 표본만 쓴다(만과 해저는 빼고, 맞는 표본이 없으면 전부 쓴다). 물 헥스는 모두 평지다."
 )
 
 URBAN_MIN_PCT = 30
-BROADLEAF_MAX_M, MIXED_MAX_M = 1500, 2500  # Taiwan's forest zones: broadleaf below, mixed, then conifer above
+BROADLEAF_MAX_M, MIXED_MAX_M = 700, 1300  # a stylised altitude split of WorldCover's one tree class (see COVER_NOTE)
 # id, key, name, colour, WorldCover codes, rule. Ids are fixed by docs/DATA_CONTRACTS.md (the frontend draws them).
 COVER = [
-    (1, "forest_deciduous", "闊葉林", "#4f7a35", [10], f"樹林（10）是最大類別，且格的平均高程低於 {BROADLEAF_MAX_M:,} m：低地與淺山的常綠闊葉林。"),
-    (2, "forest_evergreen", "針葉林", "#2f5a3a", [10], f"樹林是最大類別，且平均高程在 {MIXED_MAX_M:,} m 以上：鐵杉、雲杉與冷杉。"),
-    (3, "forest_mixed", "針闊葉混合林", "#43703f", [10], f"樹林是最大類別，且平均高程在 {BROADLEAF_MAX_M:,}–{MIXED_MAX_M:,} m：櫟林、樟楠類與針葉樹混生。"),
-    (4, "scrub", "灌叢", "#c9b07a", [20], "灌叢（20）是最大類別。"),
-    (5, "grassland", "草地", "#a9b35a", [30], "草地（30）是最大類別：高山箭竹草原、河岸草地、公園與草坪。"),
-    (6, "pasture", "牧草地", "#8fb04e", [], "未繪製：WorldCover 沒有牧草地類別（放牧地歸在草地或農地）。"),
-    (7, "cropland", "農地", "#c2b84e", [40], "農地（40）是最大類別：水田、旱田與果園。"),
-    (8, "wetland", "濕地", "#4f8a6e", [90, 95], "草本濕地（90）加紅樹林（95）是最大類別。"),
-    (9, "urban", "都市", "#8a8378", [50], f"建成區（50）占格內陸地 ≥ {URBAN_MIN_PCT}%，不論其他類別多寡。"),
-    (10, "barren", "裸地", "#bfae95", [60, 100], "裸露或稀疏植被（60）加苔蘚地衣（100）是最大類別：高山稜線、崩塌地與臺灣河川寬闊的礫石河床。"),
-    (11, "ice", "冰雪", "#e8eef2", [70], "冰雪（70）是最大類別。"),
+    (1, "forest_deciduous", "활엽수림", "#4f7a35", [10], f"수목(10)이 가장 큰 부류이고 헥스 평균 고도가 {BROADLEAF_MAX_M:,} m 미만."),
+    (2, "forest_evergreen", "침엽수림", "#2f5a3a", [10], f"수목이 가장 큰 부류이고 평균 고도가 {MIXED_MAX_M:,} m 이상: 아고산대와 개마고원의 침엽수림."),
+    (3, "forest_mixed", "혼효림", "#43703f", [10], f"수목이 가장 큰 부류이고 평균 고도가 {BROADLEAF_MAX_M:,}–{MIXED_MAX_M:,} m."),
+    (4, "scrub", "관목지", "#c9b07a", [20], "관목(20)이 가장 큰 부류."),
+    (5, "grassland", "초지", "#a9b35a", [30], "초지(30)가 가장 큰 부류: 고산 초원, 하천변 풀밭, 공원과 잔디밭."),
+    (6, "pasture", "목초지", "#8fb04e", [], "그리지 않는다: WorldCover에는 목초지 부류가 없다(방목지는 초지나 농지에 들어간다)."),
+    (7, "cropland", "농지", "#c2b84e", [40], "농지(40)가 가장 큰 부류: 논, 밭, 과수원."),
+    (8, "wetland", "습지", "#4f8a6e", [90, 95], "초본 습지(90)와 맹그로브(95)를 합친 것이 가장 큰 부류: 갯벌 가장자리와 하구 습지."),
+    (9, "urban", "시가지", "#8a8378", [50], f"건물·포장지(50)가 헥스 육지의 {URBAN_MIN_PCT}% 이상, 다른 부류와 상관없이."),
+    (10, "barren", "나지", "#bfae95", [60, 100], "나지·희소 식생(60)과 이끼·지의류(100)를 합친 것이 가장 큰 부류: 높은 산마루, 채석장, 넓은 자갈 하상."),
+    (11, "ice", "빙설", "#e8eef2", [70], "눈·얼음(70)이 가장 큰 부류."),
 ]
 COVER_NOTE = (
-    "取自 ESA WorldCover 2021（10 m，讀其 1/16 概覽層：像素約 148 m），在每個臺灣六角格內以格點取樣（約 500 點）。"
-    "永久水體（80）與無資料像素不計；比例以其餘陸地點計算、四捨五入到整數百分比，都市門檻套用在四捨五入後的建成區比例。"
-    "WorldCover 只有單一樹林類別，所以森林類型依臺灣植群的海拔帶、以格的平均高程判定（闊葉林低於 "
-    f"{BROADLEAF_MAX_M:,} m、混合林到 {MIXED_MAX_M:,} m、以上為針葉林）。WorldCover 沒有牧草地類別，所以各處牧草地皆為 0。"
-    "境外格（福建沿岸）的地表覆蓋為 0（無）。"
+    "ESA WorldCover 2021(10 m, 1/32 개요를 읽어 화소 약 300 m)에서 헥스마다 격자점 270개 안팎을 고른다. 영구 수역(80)과 "
+    "자료 없음 화소는 빼고 나머지 육지 점으로 비율을 구해 정수 백분율로 반올림하며, 시가지 문턱은 반올림한 비율에 적용한다. "
+    "WorldCover에는 수목 부류가 하나뿐이라, 숲의 종류는 헥스 평균 고도로 나눈 양식화다(활엽수림 "
+    f"{BROADLEAF_MAX_M:,} m 미만, 혼효림 {MIXED_MAX_M:,} m까지, 그 위는 침엽수림). 실제 숲은 다르다: 남한 낮은 산의 소나무숲은 "
+    "침엽수인데도 활엽수림으로 칠해진다. WorldCover에 목초지 부류가 없어 목초지는 어디서나 0이다. 외국 땅 헥스의 토지피복은 0(없음)이다."
 )
 # Groups competing for the dominant cover (urban is decided by its threshold first).
 GROUPS = {
@@ -92,11 +105,11 @@ PCT = {
     "forest": (10,), "crop": (40,), "pasture": (), "grass": (30,), "shrub": (20,),
     "wetland": (90, 95), "developed": (50,),
 }
-WC_STEP = 0.135 * SCALE  # lattice spacing in map units (~135 m real, a little under the 148 m pixel)
+WC_STEP = 0.28 * SCALE  # lattice spacing in map units (~280 m real, a little under the ~300 m pixel)
 
 
 def classify_relief(mean: float, std: float) -> int:
-    if mean >= 2700:
+    if mean >= PEAK_MIN_M:
         return PEAKS
     if std >= 260 or mean >= MOUNTAIN_MIN_M:
         return MOUNTAINS
@@ -246,6 +259,27 @@ def hex_lattice(radius: float, step: float) -> list[tuple[float, float]]:
     return out
 
 
+def ring_centre(ring: list) -> tuple[float, float]:
+    """Mean of a ring's vertices (lon, lat): good enough to find the hex of an island a few km across."""
+    pts = ring[:-1] if ring[0] == ring[-1] else ring
+    return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+
+
+def ring_area(ring: list) -> float:
+    return abs(sum(ring[k][0] * ring[k + 1][1] - ring[k + 1][0] * ring[k][1] for k in range(len(ring) - 1))) / 2
+
+
+def pick_ring(rings: list, pick: str) -> list:
+    """The 'largest' ring of a 행정동, or the one 'farthest' from its largest (an outlying island)."""
+    largest = max(rings, key=ring_area)
+    if pick == "largest":
+        return largest
+    if pick == "farthest":
+        c = ring_centre(largest)
+        return max(rings, key=lambda r: math.dist(ring_centre(r), c))
+    raise ValueError(f"unknown island pick {pick!r}")
+
+
 def majority(values: list, centre) -> object:
     """Most common value; ties go to `centre` if it is among the tied, else to the first seen."""
     counts = Counter(values)
@@ -255,24 +289,29 @@ def majority(values: list, centre) -> object:
 
 
 def build() -> None:
-    bounds = load_interim("tw_boundaries")
+    kr = load_interim("kr_boundaries")
+    kp = load_interim("kp_boundaries")
     ne = load_interim("natural_earth")
     srtm = load_interim("srtm15")
     wc = load_interim("worldcover")
-    tw_rivers = load_interim("tw_rivers")["rivers"]
+    osm_rivers = load_interim("osm_rivers")["rivers"]
 
-    states = sorted(bounds["states"], key=lambda s: s["fips"])
-    counties = sorted(bounds["counties"], key=lambda c: c["geoid"])
+    # South (시도 "11".."52", 시군구 5 digits) sort before North ("KP-01", "KP0101"): one list of each for both.
+    states = sorted(kr["states"] + kp["states"], key=lambda s: s["fips"])
+    counties = sorted(kr["counties"] + kp["counties"], key=lambda c: c["geoid"])
+    state_of = {s["fips"]: k for k, s in enumerate(states)}
+    county_of = {c["geoid"]: k for k, c in enumerate(counties)}
+    # The smallest polygons: 행정동 in the south, 시·군·구역 in the north. Each points to its county (and so its state).
+    areas = kr["areas"] + kp["areas"]
+    area_county = [county_of[a["county"]] for a in areas]
+    area_state = [state_of[counties[k]["state_fips"]] for k in area_county]
 
-    # Projection: fit Taiwan, Penghu, Kinmen and Matsu with a margin.
+    # Projection: the bounding box of MAP_WINDOW in Albers (its edges are curves, so sample them).
     probe = MapProjection(0, 0, 0)
-    xs, ys = [], []
-    for s in states:
-        for ring in s["rings"]:
-            for lon, lat in ring:
-                x, y = probe._albers(lon, lat)
-                xs.append(x)
-                ys.append(y)
+    lon0, lat0, lon1, lat1 = MAP_WINDOW
+    edge = [(lon0 + (lon1 - lon0) * t / 100, lat) for t in range(101) for lat in (lat0, lat1)]
+    edge += [(lon, lat0 + (lat1 - lat0) * t / 100) for t in range(101) for lon in (lon0, lon1)]
+    xs, ys = zip(*(probe._albers(lon, lat) for lon, lat in edge))
     proj = MapProjection(min(xs), max(ys), MARGIN_KM)
     width = max(xs) - min(xs) + 2 * MARGIN_KM
     height = max(ys) - min(ys) + 2 * MARGIN_KM
@@ -282,9 +321,22 @@ def build() -> None:
     def shape(rings):
         return Shape([[proj(lon, lat) for lon, lat in r] for r in rings])
 
-    state_idx = ShapeIndex([shape(s["rings"]) for s in states])
-    county_idx = ShapeIndex([shape(c["rings"]) for c in counties], cell_km=60)
-    foreign_idx = ShapeIndex([shape(c["rings"]) for c in ne["countries"] if c.get("name") not in FOREIGN_SKIP], cell_km=200)
+    area_idx = ShapeIndex([shape(a["rings"]) for a in areas], cell_km=60)
+
+    class _StateIdx:  # locate() → state index, through the area that contains the point
+        @staticmethod
+        def locate(x, y):
+            a = area_idx.locate(x, y)
+            return area_state[a] if a >= 0 else -1
+
+    class _CountyIdx:
+        @staticmethod
+        def locate(x, y):
+            a = area_idx.locate(x, y)
+            return area_county[a] if a >= 0 else -1
+
+    state_idx, county_idx = _StateIdx(), _CountyIdx()
+    foreign_idx = ShapeIndex([shape(c["rings"]) for c in ne["countries"]], cell_km=200)
     lake_idx = ShapeIndex([shape(l["rings"]) for l in ne["lakes"]])
 
     # --- elevation statistics per hex (land samples and all samples) -----------------------------
@@ -383,15 +435,31 @@ def build() -> None:
             slivers.append((i, Counter(land_nb).most_common(1)[0][0]))
     for i, o in slivers:
         owner[i], water[i] = o, LAND
-    print(f"    {len(slivers)} sliver water hexes turned into land: {[i for i, _ in slivers]}")
+    print(f"    {len(slivers)} sliver water hexes turned into land")
 
-    # --- townships for Taiwanese cells -------------------------------------------------------------------
+    # Islands always shown: the hex under the chosen ring's centre becomes land of that 행정동's 시군구.
+    area_by_code = {a["code"]: k for k, a in enumerate(areas)}
+    islands, island_county = [], {}
+    for name, code, pick in ISLANDS_ALWAYS:
+        a = area_by_code[code]
+        ring = pick_ring(areas[a]["rings"], pick)
+        lon, lat = ring_centre(ring)
+        i = grid.cell_at(*proj(lon, lat))
+        was_land = water[i] == LAND
+        owner[i], water[i] = area_state[a], LAND
+        island_county[i] = area_county[a]
+        islands.append({"name": name, "cell": i, "lon": round(lon, 4), "lat": round(lat, 4), "forced": not was_land})
+    print(f"    islands always shown: {', '.join(f'{x['name']} ({'forced' if x['forced'] else 'already land'})' for x in islands)}")
+
+    # --- 시군구 / 시군 for Korean cells ---------------------------------------------------------------------
     county = [-1] * grid.size
     county_samples: list[list[int]] = [[] for _ in range(grid.size)]
     for i in range(grid.size):
         if owner[i] >= 0:
             cx, cy = grid.center(*grid.col_row(i))
             county_samples[i] = [county_idx.locate(cx + dx, cy + dy) for dx, dy in offsets]
+            if i in island_county and max(county_samples[i]) < 0:
+                county_samples[i] = [island_county[i]] * len(offsets)  # an island smaller than the sample spacing
     # Hexes whose seven points all miss the county polygons (e.g. reclaimed slivers) borrow the most
     # common county of their same-state neighbours for the centre sample.
     borrowed = 0
@@ -415,7 +483,7 @@ def build() -> None:
         pool = same or valid
         county[i] = smp[0] if smp[0] in pool else Counter(pool).most_common(1)[0][0]
         off_state += not same
-    print(f"    {borrowed} hexes borrowed a neighbour's township; {off_state} have no township in their own 縣市")
+    print(f"    {borrowed} hexes borrowed a neighbour's county; {off_state} have no county in their own 시도")
 
     # --- elevation, water depth classes and relief -------------------------------------------------
     elev = [0] * grid.size
@@ -451,6 +519,11 @@ def build() -> None:
             if water[i] == OCEAN:
                 near_land = any(water[j] == LAND for j in grid.neighbours(i))
                 water[i] = COAST if near_land or elev[i] > COAST_DEPTH_M else OCEAN
+    for x in islands:  # a forced island's samples are mostly sea floor: show it at its highest sample, flat
+        if x["forced"]:
+            i = x["cell"]
+            elev[i], relief[i] = max(0, round(max(samples_land[i], default=0))), FLAT
+            elev_max[i] = elev[i]
     print(f"    {no_elev} hexes without elevation samples; {valley_floor} valley-floor hexes eased one relief class")
 
     # --- land cover from WorldCover --------------------------------------------------------------
@@ -478,24 +551,24 @@ def build() -> None:
             continue
         for k, codes in PCT.items():
             pct[k][i] = round(100 * sum(counts[c] for c in codes) / land)
-    print(f"    {len(lattice)} WorldCover points per hex; {no_cover} Taiwanese hexes without land-cover samples")
+    print(f"    {len(lattice)} WorldCover points per hex; {no_cover} Korean hexes without land-cover samples")
 
     # --- rivers ----------------------------------------------------------------------------------
-    # Lake centerlines are kept only where they cross land hexes (reservoirs narrower than half a hex,
-    # e.g. Lake Sakakawea or Lake Mead), so rivers don't stop in the middle of land; over water hexes they go.
-    def on_land(pt):
+    # Korean rivers come from OpenStreetMap; Natural Earth's rivers are kept only where they cross foreign land
+    # (the Chinese and Russian side), so the Han or the Nakdong is not drawn twice.
+    def on_foreign(pt):
         c = grid.cell_at(*pt)
-        return c >= 0 and water[c] == LAND
+        return c >= 0 and water[c] == LAND and owner[c] == FOREIGN
 
     by_river: dict[tuple, list] = {}
-    for r in ne["rivers"] + tw_rivers:
+    for r, korean in [(r, False) for r in ne["rivers"]] + [(r, True) for r in osm_rivers]:
         if r["rank"] > 8:
             continue
         line = [proj(lon, lat) for lon, lat in r["line"]]
-        if (r.get("featurecla") or "").startswith("Lake Centerline"):
-            parts = [run for p in clip_polyline(line, width, height) for run in land_runs(p, on_land)]
-        else:
+        if korean:
             parts = clip_polyline(line, width, height)
+        else:  # Natural Earth rivers and lake centerlines: only their runs over foreign land
+            parts = [run for p in clip_polyline(line, width, height) for run in land_runs(p, on_foreign)]
         by_river.setdefault((r["name"], r["rank"]), []).extend(parts)
     rivers = []
     for (name, rank), parts in by_river.items():
@@ -506,7 +579,7 @@ def build() -> None:
             if len(pts) >= 2:
                 rivers.append({"name": name, "rank": rank, "pts": [round(v, 1) for p in pts for v in p]})
 
-    cover_table = [{"id": 0, "key": "none", "name": "無", "rule": "水域、境外陸地，或沒有 WorldCover 陸地像素。"}] + [
+    cover_table = [{"id": 0, "key": "none", "name": "없음", "rule": "물, 외국 땅, 또는 WorldCover 육지 화소가 없는 곳."}] + [
         {"id": cid, "key": key, "name": name, "color": color, "worldcover": codes, "rule": rule}
         for cid, key, name, color, codes, rule in COVER
     ]
@@ -516,7 +589,8 @@ def build() -> None:
         "cover": cover_table,
         "notes": {"water": WATER_NOTE, "relief": RELIEF_NOTE, "cover": COVER_NOTE},
     }
-    states_out = [{"fips": s["fips"], "abbr": s["abbr"], "name": s["name"], "name_en": s["name_en"]} for s in states]
+    states_out = [{"fips": s["fips"], "abbr": s["abbr"], "name": s["name"], "name_en": s["name_en"], "nation": s["nation"]}
+                  for s in states]
     write_web(
         "world.json",
         {
@@ -538,6 +612,7 @@ def build() -> None:
             "states": states_out,
             "counties": [{"geoid": c["geoid"], "name": c["name"], "name_en": c["name_en"]} for c in counties],
             "rivers": rivers,
+            "islands": islands,
         },
     )
     save_interim(
@@ -549,6 +624,7 @@ def build() -> None:
             "county": county,
             "county_samples": county_samples,
             "states": [s["fips"] for s in states],
+            "nations": [s["nation"] for s in states],
             "counties": [c["geoid"] for c in counties],
             "water": water,
             "cover": cover,

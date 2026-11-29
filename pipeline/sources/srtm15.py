@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import csv
 
+from ..core.geo import MAP_WINDOW
 from ..core.source import Source, SourceInfo
 
-LAT, LON = (21.6, 26.6), (117.8, 122.4)
+LAT, LON = (MAP_WINDOW[1], MAP_WINDOW[3]), (MAP_WINDOW[0], MAP_WINDOW[2])
+STRIDE = 2  # every other grid point (30 arc-seconds, ~0.9 × 0.7 km): ~30 samples in a 3 km hex, a quarter of the file
 URL = (
     "https://coastwatch.pfeg.noaa.gov/erddap/griddap/srtm15plus.csv"
-    f"?z%5B({LAT[0]}):1:({LAT[1]})%5D%5B({LON[0]}):1:({LON[1]})%5D"
+    f"?z%5B({LAT[0]}):{STRIDE}:({LAT[1]})%5D%5B({LON[0]}):{STRIDE}:({LON[1]})%5D"
 )
-FILE = f"srtm15plus_lat{LAT[0]}_{LAT[1]}_lon{LON[0]}_{LON[1]}.csv"
+FILE = f"srtm15plus_lat{LAT[0]}_{LAT[1]}_lon{LON[0]}_{LON[1]}_s{STRIDE}.csv"
 
 
 class Srtm15(Source):
@@ -21,10 +23,10 @@ class Srtm15(Source):
         publisher="Scripps Institution of Oceanography; served by NOAA NMFS SWFSC ERDDAP",
         homepage="https://topex.ucsd.edu/WWW_html/srtm15_plus.html",
         license="Public domain (U.S. Government-supported research data; cite Tozer et al. 2019)",
-        description="Land elevation and ocean depth on a 15 arc-second grid (about 460 m), for every point in "
-        "the map window. Each hex's relief (flat, hills, mountains, peaks) comes from the mean and spread of the "
-        "roughly 30-70 land samples inside it; sea hexes take the mean depth.",
-        used_for=["Relief (hills, mountains, peaks)", "Hill-shading", "Ocean depth"],
+        description="15초 격자(약 460 m)의 육지 고도와 바다 수심. 지도 창 전체를 한 칸씩 건너(30초 간격, 약 0.9 × 0.7 km) "
+        "받는다. 헥스마다 안에 든 육지 표본 30개 안팎의 평균과 퍼짐으로 지형(평지·구릉·산지·고산)을 정하고, 바다 헥스는 "
+        "평균 수심을 쓴다.",
+        used_for=["지형(구릉·산지·고산)", "음영 기복", "바다 수심"],
     )
 
     def fetch(self, force=False):
@@ -52,7 +54,7 @@ class Srtm15(Source):
         for la, lo, z in cells:
             grid[li[la]][oi[lo]] = z
         return {
-            "vintage": "SRTM15+ V2, 15 arc-second grid",
+            "vintage": f"SRTM15+ V2, 15 arc-second grid, every {STRIDE}nd point",
             "_files": [FILE],
             # A regular lat/lon grid: row r is latitude lat0 + r*dlat (south to north), column c is lon0 + c*dlon.
             "lat0": lat_list[0], "dlat": (lat_list[-1] - lat_list[0]) / (len(lat_list) - 1),

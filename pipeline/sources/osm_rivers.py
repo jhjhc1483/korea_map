@@ -1,4 +1,9 @@
-"""Named rivers of Taiwan from OpenStreetMap (river relations with their geometry, via the Overpass API)."""
+"""Named rivers of North and South Korea from OpenStreetMap (river relations with their geometry, via Overpass).
+
+Only relations inside the two countries' areas are asked for; a border river (the Amnok/Yalu, the Duman/Tumen)
+comes with its whole length and is clipped to the map later. No military-tagged object can be a river relation,
+but the query keeps to waterway=river anyway.
+"""
 
 from __future__ import annotations
 
@@ -8,17 +13,18 @@ import urllib.parse
 
 from ..core.source import Source, SourceInfo
 
-ENDPOINT = "https://overpass.private.coffee/api/interpreter"
-BBOX = (21.8, 118.0, 26.5, 122.1)  # south, west, north, east
+ENDPOINT = "https://overpass-api.de/api/interpreter"  # needs area support (the private.coffee mirror answered empty)
 QUERY = (
-    "[out:json][timeout:300];"
-    f'relation["waterway"="river"]["name"]({BBOX[0]},{BBOX[1]},{BBOX[2]},{BBOX[3]});'
+    "[out:json][timeout:900];"
+    'area["ISO3166-1"="KR"]["admin_level"="2"]->.kr;'
+    'area["ISO3166-1"="KP"]["admin_level"="2"]->.kp;'
+    '(relation["waterway"="river"]["name"](area.kr);relation["waterway"="river"]["name"](area.kp););'
     "out geom;"
 )
 FILE = "rivers_relations.json"
-MIN_KM = 15.0  # rivers shorter than this (main stem) are left off the map
+MIN_KM = 25.0  # rivers shorter than this (main stem) are left off the map (a hex is 3 km)
 # rank like Natural Earth's scalerank (lower = bigger): by main-stem length in km
-RANKS = [(150, 1), (100, 2), (70, 3), (50, 4), (35, 5), (25, 6), (MIN_KM, 7)]
+RANKS = [(300, 1), (200, 2), (120, 3), (80, 4), (55, 5), (40, 6), (MIN_KM, 7)]
 
 
 def length_km(line: list[tuple[float, float]]) -> float:
@@ -30,22 +36,26 @@ def length_km(line: list[tuple[float, float]]) -> float:
     return total
 
 
-class TwRivers(Source):
+class OsmRivers(Source):
     info = SourceInfo(
-        id="tw_rivers",
-        title="Rivers of Taiwan (OpenStreetMap river relations)",
+        id="osm_rivers",
+        title="남북한 하천 (OpenStreetMap 하천 관계)",
         publisher="OpenStreetMap contributors, via the Overpass API",
         homepage="https://www.openstreetmap.org/",
         license="Open Database License (ODbL) 1.0. © OpenStreetMap contributors",
-        description=f"Every named river relation (waterway=river) in the map window, main stem only. Rivers whose main "
-        f"stem is shorter than {MIN_KM:g} km are left out; the rest are ranked by length (rank 1 ≥ 150 km, such as the "
-        "Zhuoshui and Gaoping) and drawn thinner as they get shorter.",
-        used_for=["Rivers"],
+        description=f"남한과 북한 영역 안의 이름 있는 하천 관계(waterway=river) 전부, 본류만. 본류가 {MIN_KM:g} km보다 "
+        "짧은 하천은 빼고, 나머지는 길이로 등급을 매겨(1등급은 300 km 이상: 압록강·두만강·낙동강·한강·대동강 등) "
+        "짧을수록 가늘게 그린다.",
+        used_for=["하천"],
     )
 
     def fetch(self, force=False):
         url = f"{ENDPOINT}?data={urllib.parse.quote(QUERY)}"
-        self.download(url, FILE, force=force)
+        path = self.download(url, FILE, force=force)
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if not doc.get("elements"):  # an Overpass error or a server without areas answers 200 with nothing in it
+            self.discard(FILE)
+            raise RuntimeError(f"Overpass returned no rivers ({doc.get('remark') or 'empty result'}); try again later")
 
     def process(self):
         data = json.loads((self.raw_dir / FILE).read_text(encoding="utf-8"))

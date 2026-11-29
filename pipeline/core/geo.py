@@ -1,10 +1,10 @@
 """Small, dependency-free geometry helpers.
 
 Everything on the map lives in "map units": an Albers equal-area projection
-centred on Taiwan, magnified by SCALE (map units per real km) and shifted so the
-top-left of the map is (0, 0) with y pointing *down* (like screen coordinates).
+centred on the Korean Peninsula, magnified by SCALE (map units per real km) and shifted
+so the top-left of the map is (0, 0) with y pointing *down* (like screen coordinates).
 Both the hex grid and the browser use this space. The frontend was tuned for
-25-unit hexes, so Taiwan keeps a 25-unit hex radius and SCALE sets its real size;
+25-unit hexes, so Korea keeps a 25-unit hex radius and SCALE sets its real size;
 divide by SCALE (or SCALE**2) to get real km (km²).
 """
 
@@ -20,11 +20,14 @@ from typing import IO, Iterable, Iterator
 
 R_EARTH_KM = 6371.0088
 
-# Taiwan Albers equal-area: standard parallels bracket Penghu..Matsu, centre on the Strait so
-# Kinmen (118.3E) and the east coast (121.9E) are equally distorted.
-TW_ALBERS = {"lat1": 22.5, "lat2": 25.5, "lat0": 24.0, "lon0": 120.2}
+# Korea Albers equal-area: the standard parallels bracket Jeju (33.5N) and North Hamgyong (42.5N),
+# centred on the peninsula's middle meridian.
+KOREA_ALBERS = {"lat1": 34.5, "lat2": 41.5, "lat0": 38.0, "lon0": 127.5}
+# The map window (lon0, lat0, lon1, lat1): Marado, Dokdo, Baengnyeongdo and North Korea's northern tip are inside;
+# the Chinese, Russian and Japanese land in it is drawn as foreign background.
+MAP_WINDOW = (124.0, 32.9, 132.2, 43.2)
 HEX_RADIUS = 25.0  # map units; the frontend's zoom limits, margins and art are tuned for this
-HEX_KM = float(os.environ.get("TAIWANCIV_HEX_KM", "2.0"))  # real circumradius of a hex in km (chosen by measuring township coverage, see world.py)
+HEX_KM = float(os.environ.get("KOREACIV_HEX_KM", "3.0"))  # real circumradius of a hex in km (3: most 시군구 get hexes; 4 if rendering is too heavy)
 SCALE = HEX_RADIUS / HEX_KM  # map units per real km
 
 
@@ -87,11 +90,11 @@ class AlbersEllipsoid:
 
 
 class ScaledAlbers:
-    """Taiwan Albers in map units (real km × SCALE), y up."""
+    """Korea Albers in map units (real km × SCALE), y up."""
 
     def __init__(self, scale: float = SCALE):
         self.scale = scale
-        self._a = Albers(**TW_ALBERS)
+        self._a = Albers(**KOREA_ALBERS)
 
     def __call__(self, lon: float, lat: float) -> tuple[float, float]:
         x, y = self._a(lon, lat)

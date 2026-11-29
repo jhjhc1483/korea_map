@@ -33,7 +33,7 @@ from .core.paths import INTERIM, WEB_DATA
 # Density lens total vs ACS county total. Tight because lenses.py uses the same
 # land-share formula, so this mainly catches dropped or double-counted people.
 CONSERVATION_TOLERANCE = 0.005
-LENS_NULL_WARN = 0.05  # share of Taiwanese cells with a null lens value
+LENS_NULL_WARN = 0.05  # share of Korean cells with a null lens value
 CONUS_EXCLUDE = {"02", "15", "60", "66", "69", "72", "78"}  # AK, HI, territories
 
 REQUIRED = ["world.json", "cities.json", "states.json", "nation.json", "lenses.json", "sources.json"]
@@ -214,7 +214,7 @@ def check_world(r: Report, w) -> dict | None:
                 if over:
                     r.fail(f"world.json pct: {len(over)} cells sum above 100% (cells {_sample(over)})")
                 if outside:
-                    r.fail(f"world.json pct: {len(outside)} non-Taiwanese cells have non-zero land-cover shares (must be 0)")
+                    r.fail(f"world.json pct: {len(outside)} non-Korean cells have non-zero land-cover shares (must be 0)")
 
     tables = w.get("tables")
     if "tables" in w and need_keys(r, "world.json tables", tables, ["water", "relief", "cover"]):
@@ -295,8 +295,11 @@ def check_growth(r: Report, docs: dict) -> None:
 
 
 def check_cities(r: Report, cities, ctx: dict | None, yield_keys=YIELD_KEYS) -> None:
-    if not isinstance(cities, list) or not cities:
-        r.fail("cities.json: expected a non-empty list")
+    if not isinstance(cities, list):
+        r.fail("cities.json: expected a list")
+        return
+    if not cities:
+        r.warn("cities.json: no cities yet (the Korean cities builder comes in M2, docs/PORTING_KO.md)")
         return
     keys = ["id", "name", "full", "states", "metro", "capital", "x", "y", "cell"] + ECON_KEYS
     fails_before = r.count("FAIL")
@@ -353,7 +356,7 @@ def _check_city_view(r: Report, what: str, c: dict, ctx: dict | None, ids: set) 
             r.fail(f"{what}: footprint does not include the city's own cell {c.get('cell')}")
         owner = ctx["owner"] if ctx else None
         if owner and any(not 0 <= v < ctx["n"] or owner[v] < 0 for v in fp):
-            r.fail(f"{what}: footprint has cells that are not Taiwanese land")
+            r.fail(f"{what}: footprint has cells that are not Korean land")
     cs = c.get("counties")
     if not (isinstance(cs, list) and all(isinstance(g, str) and re.fullmatch(r"\d{8}", g) for g in cs)):
         r.fail(f"{what}: counties must be a list of 8-digit TOWNCODE strings")
@@ -525,7 +528,7 @@ def check_lenses(r: Report, doc, ctx: dict | None, source_ids: set | None) -> No
         if ctx["owner"]:
             off = [i for i, v in enumerate(vals) if v is not None and ctx["owner"][i] < 0]
             if off:
-                r.fail(f"{what}: {len(off)} values on non-Taiwanese cells (must be null)")
+                r.fail(f"{what}: {len(off)} values on non-Korean cells (must be null)")
         if lens["format"] == "pct" and any(is_num(v) and not -1e-9 <= v <= 1 + 1e-9 for v in vals):
             r.fail(f"{what}: format pct but some values are outside 0..1 (pct lenses are fractions)")
         if lens["format"] == "category":
@@ -729,7 +732,7 @@ def county_population(ris: dict, geoids) -> dict[str, float]:
 
 
 def quality_density(r: Report, ctx: dict, lenses: dict, samples, county_pop: dict[str, float]) -> float | None:
-    """Σ density × land area over Taiwanese cells vs the registered total of the map's counties. Returns the ratio."""
+    """Σ density × land area over Korean cells vs the registered total of the map's counties. Returns the ratio."""
     dens = next((l for l in lenses.get("lenses", []) if isinstance(l, dict) and l.get("id") == "density"), None)
     if not dens or not isinstance(dens.get("values"), list) or len(dens["values"]) != ctx["n"] or not ctx["owner"]:
         r.note("density conservation: no usable density lens")
@@ -878,10 +881,32 @@ def quality_counties(r: Report, ctx: dict, world_interim: dict | None, county_po
         placed = consistent(off_pop)
         names = _sample([f"{n} {g}" for g, _, n in sorted(off, key=lambda t: -t[1])])
         (r.note if placed else r.warn)(
-            f"county coverage: {len(off)} unsampled counties ({off_pop:,.0f} people) have their centre off Taiwanese land: {names}; "
+            f"county coverage: {len(off)} unsampled counties ({off_pop:,.0f} people) have their centre off Korean land: {names}; "
             + ("the density ratio is consistent with them being snapped onto land" if placed else "unless a builder snaps them they are dropped"))
     else:
-        r.ok("county coverage: every unsampled county's centre is on a Taiwanese land cell")
+        r.ok("county coverage: every unsampled county's centre is on a Korean land cell")
+
+
+def quality_map(r: Report, ctx: dict, world: dict) -> None:
+    """Land hexes by side, the counties that own no hex, and the islands always shown (M1 of docs/PORTING_KO.md)."""
+    owner, county = ctx["owner"], world.get("county")
+    if not owner or not isinstance(county, list):
+        return
+    nation = [s.get("nation") for s in ctx["states"]]
+    by_side = Counter(nation[o] if 0 <= o < len(nation) else "foreign" for o in owner if o >= 0 or o == -2)
+    r.note(f"land hexes: {by_side.get('KR', 0):,} South, {by_side.get('KP', 0):,} North, {by_side.get('foreign', 0):,} foreign "
+           f"({sum(1 for o in owner if o >= 0):,} Korean of {ctx['n']:,} cells)")
+    owned = {k for k in county if is_int(k) and k >= 0}
+    for side, label in (("KR", "시군구"), ("KP", "시군")):
+        geoids = [k for k, c in enumerate(ctx["counties"]) if str(c.get("geoid", "")).startswith("KP") == (side == "KP")]
+        missing = [ctx["counties"][k].get("name") for k in geoids if k not in owned]
+        r.note(f"{label} without a hex: {len(missing)} of {len(geoids)}" + (f" ({_sample(missing, 12)})" if missing else "")
+               + "; they still have county_samples weight where a sample point falls in them")
+    for x in world.get("islands") or []:
+        cell = x.get("cell")
+        ok = is_int(cell) and 0 <= cell < ctx["n"] and owner[cell] >= 0
+        (r.ok if ok else r.fail)(f"island {x.get('name')} ({x.get('lon')}, {x.get('lat')}): cell {cell} "
+                                 + ("is land" if ok else "is not land") + (" (forced)" if x.get("forced") else ""))
 
 
 def quality_lens_nulls(r: Report, ctx: dict, lenses: dict) -> None:
@@ -893,7 +918,7 @@ def quality_lens_nulls(r: Report, ctx: dict, lenses: dict) -> None:
         if not isinstance(vals, list) or len(vals) != ctx["n"] or not us:
             continue
         share = sum(1 for i in us if vals[i] is None) / len(us)
-        (r.warn if share > LENS_NULL_WARN else r.ok)(f"lens {lens.get('id')}: {share:.1%} of {len(us)} Taiwanese cells are null (warn above {LENS_NULL_WARN:.0%})")
+        (r.warn if share > LENS_NULL_WARN else r.ok)(f"lens {lens.get('id')}: {share:.1%} of {len(us)} Korean cells are null (warn above {LENS_NULL_WARN:.0%})")
 
 
 # ---------------------------------------------------------------- entry point
@@ -1015,6 +1040,7 @@ def run(web_dir: Path = WEB_DATA, interim_dir: Path = INTERIM, quiet: bool = Fal
         quality_growth(r, f"states ({len(states) - 1} + DC)" if any(s.get("abbr") == "DC" for s in states)
                        else "states", states)
     quality_rivers(r, ctx)
+    quality_map(r, ctx, docs["world.json"])
     run_builder_checks(r, web_dir, builder_checks_)
     return r
 

@@ -1,24 +1,41 @@
 """ESA WorldCover 2021 land cover, read from a reduced-resolution level of the cloud-optimised GeoTIFFs.
 
 The 10 m tiles are 36000 × 36000 pixels. A Cloud Optimized GeoTIFF also stores overviews (half, quarter, …
-resolution). We read only the 1/16 overview (2250 × 2250 per 3° tile, ~148 m pixels) with HTTP range requests:
-the TIFF header and directories first, then the nine 1024 × 1024 deflate tiles of that level. Standard library
-only (struct + zlib).
+resolution). We read only the 1/32 overview (1125 × 1125 per 3° tile, ~300 m pixels) with HTTP range requests:
+the TIFF header and directories first, then the 1024 × 1024 deflate tiles of that level. Standard library
+only (struct + zlib). 3° tiles with no land (open sea) do not exist on the server; they read as no data.
 """
 
 from __future__ import annotations
 
+import json
+import math
 import struct
+import urllib.error
 import zlib
 
+from ..core.geo import MAP_WINDOW
 from ..core.source import Source, SourceInfo
+from ..core.store import atomic_write_text
 
 BUCKET = "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map"
-# 3° tiles named by their south-west corner; these four cover Taiwan, Penghu, Kinmen and Matsu.
-TILES = ["N21E117", "N21E120", "N24E117", "N24E120"]
-LEVEL = 4  # IFD index: 0 = full 10 m, 4 = 1/16 (2250 px per 3°)
+WINDOW = MAP_WINDOW  # lon0, lat0, lon1, lat1 kept in the interim
+TILE_DEG = 3
+LEVEL = 5  # IFD index: 0 = full 10 m, 5 = 1/32 (1125 px per 3°, ~300 m; ~270 pixels in a 3 km hex)
 HEADER_BYTES = 65536
-WINDOW = (117.8, 21.6, 122.4, 26.6)  # lon0, lat0, lon1, lat1 kept in the interim
+ABSENT = "absent_tiles.json"  # tiles the server does not have (all sea), so fetch does not ask again
+
+
+def tile_name(south: int, west: int) -> str:
+    return f"{'N' if south >= 0 else 'S'}{abs(south):02d}{'E' if west >= 0 else 'W'}{abs(west):03d}"
+
+
+def tiles() -> list[tuple[int, int]]:
+    """South-west corners of the 3° tiles that overlap the window."""
+    lon0, lat0, lon1, lat1 = WINDOW
+    souths = range(math.floor(lat0 / TILE_DEG) * TILE_DEG, math.ceil(lat1 / TILE_DEG) * TILE_DEG, TILE_DEG)
+    wests = range(math.floor(lon0 / TILE_DEG) * TILE_DEG, math.ceil(lon1 / TILE_DEG) * TILE_DEG, TILE_DEG)
+    return [(s, w) for s in souths for w in wests]
 
 # WorldCover class code → one character, so the interim stores each raster row as a string.
 LEGEND = {0: ".", 10: "t", 20: "s", 30: "g", 40: "c", 50: "b", 60: "r", 70: "i", 80: "w", 90: "f", 95: "v", 100: "m"}
@@ -65,10 +82,9 @@ class WorldCover(Source):
         homepage="https://esa-worldcover.org/en",
         license="CC BY 4.0. © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) "
         "processed by ESA WorldCover consortium",
-        description="Global land cover from Sentinel-1 and Sentinel-2 at 10 m, read here from the 1/16 overview "
-        "of the cloud-optimised GeoTIFFs (~148 m pixels). Each hex's biome (forest, farmland, grassland, wetland, "
-        "built-up…) and its land-cover shares come from about 500 pixels sampled inside it.",
-        used_for=["Hex land cover (biomes)", "Forest / cropland / built-up shares of each hex"],
+        description="Sentinel-1·2로 만든 10 m 전지구 토지피복. 클라우드 최적화 GeoTIFF의 1/32 개요(약 300 m 화소)만 "
+        "읽는다. 헥스마다 안에서 고른 화소 270개 안팎으로 생물군계(숲·농지·초지·습지·시가지…)와 토지피복 비율을 정한다.",
+        used_for=["헥스 토지피복(생물군계)", "헥스의 산림·농지·시가지 비율"],
     )
 
     def _header(self, tile: str, force: bool) -> list[dict]:
@@ -76,9 +92,25 @@ class WorldCover(Source):
                           headers={"Range": f"bytes=0-{HEADER_BYTES - 1}"}, expect_binary=True)
         return read_ifds(p.read_bytes())
 
+    def _absent(self) -> set[str]:
+        p = self.raw_dir / ABSENT
+        return set(json.loads(p.read_text(encoding="utf-8"))) if p.exists() else set()
+
     def fetch(self, force=False):
-        for tile in TILES:
-            ifd = self._header(tile, force)[LEVEL]
+        absent = set() if force else self._absent()
+        for tile in [tile_name(s, w) for s, w in tiles()]:
+            if tile in absent:
+                continue
+            try:
+                ifd = self._header(tile, force)[LEVEL]
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (403, 404):
+                    raise
+                exc.close()
+                print(f"    {tile}: not on the server (open sea)")
+                absent.add(tile)
+                atomic_write_text(self.raw_dir / ABSENT, json.dumps(sorted(absent)))
+                continue
             offs, counts = ifd[324], ifd[325]
             offs = offs if isinstance(offs, list) else [offs]
             counts = counts if isinstance(counts, list) else [counts]
@@ -90,8 +122,12 @@ class WorldCover(Source):
         lon0, lat0, lon1, lat1 = WINDOW
         px, size = 0.0, 0
         files = []
-        mosaic: dict[tuple[int, int], bytes] = {}  # (tile row from north, tile col) → full-level raster rows
-        for tile in TILES:
+        mosaic: dict[tuple[int, int], bytes] = {}  # (south, west) → the tile's raster at LEVEL, rows north → south
+        absent = self._absent()
+        for south, west in tiles():
+            tile = tile_name(south, west)
+            if tile in absent:
+                continue
             ifds = read_ifds((self.raw_dir / f"{tile}_header.bin").read_bytes())
             files.append(f"{tile}_header.bin")
             ifd = ifds[LEVEL]
@@ -114,27 +150,29 @@ class WorldCover(Source):
                     x0 = tx * tw
                     n = min(tw, w - x0)
                     buf[y * w + x0: y * w + x0 + n] = data[r * tw: r * tw + n]
-            south, west = int(tile[1:3]), int(tile[4:7])
             mosaic[(south, west)] = bytes(buf)
             size = w
-        # Crop the window out of the 2x2 mosaic of 3° tiles: rows north → south, columns west → east.
+        # Crop the window out of the mosaic of 3° tiles: rows north → south, columns west → east.
         nrow = round((lat1 - lat0) / px)
         ncol = round((lon1 - lon0) / px)
         rows = []
         for r in range(nrow):
             lat = lat1 - (r + 0.5) * px
-            south = 24 if lat >= 24 else 21
-            ty = int((south + 3 - lat) / px)
+            south = math.floor(lat / TILE_DEG) * TILE_DEG
+            ty = min(int((south + TILE_DEG - lat) / px), size - 1)
             line = []
             for c in range(ncol):
                 lon = lon0 + (c + 0.5) * px
-                west = 120 if lon >= 120 else 117
-                tx = int((lon - west) / px)
-                code = mosaic[(south, west)][min(ty, size - 1) * size + min(tx, size - 1)]
-                line.append(LEGEND.get(code, "."))
+                west = math.floor(lon / TILE_DEG) * TILE_DEG
+                tile = mosaic.get((south, west))
+                if tile is None:
+                    line.append(".")
+                    continue
+                tx = min(int((lon - west) / px), size - 1)
+                line.append(LEGEND.get(tile[ty * size + tx], "."))
             rows.append("".join(line))
         return {
-            "vintage": "ESA WorldCover 2021 v200, 1/16 overview (~148 m)",
+            "vintage": f"ESA WorldCover 2021 v200, 1/{2 ** LEVEL} overview (~{round(111.32 * px * 1000, -1):.0f} m)",
             "_files": files,
             "crs": "EPSG:4326",
             # Pixel centre of column 0 / row 0 and pixel size in degrees (rows go south).
