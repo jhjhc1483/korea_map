@@ -12,8 +12,9 @@ from collections import Counter
 from ..core.geo import HEX_KM, HEX_RADIUS, MAP_WINDOW, SCALE, MapProjection, Shape, ShapeIndex
 from ..core.hexgrid import SQRT3, HexGrid
 from ..core.store import load_interim, save_interim, write_web
+from .korea import north_boundaries
 
-REQUIRES = ["kr_boundaries", "kp_boundaries", "natural_earth", "srtm15", "worldcover", "osm_rivers"]
+REQUIRES = ["kr_boundaries", "kp_boundaries", "kp_names", "natural_earth", "srtm15", "worldcover", "osm_rivers"]
 PRODUCES = ["_world", "world.json"]
 
 # Map units, not km: the map is real km × SCALE (core/geo.py), so a 25-unit hex is HEX_KM km across its corners.
@@ -290,7 +291,7 @@ def majority(values: list, centre) -> object:
 
 def build() -> None:
     kr = load_interim("kr_boundaries")
-    kp = load_interim("kp_boundaries")
+    kp = north_boundaries(load_interim("kp_boundaries"), load_interim("kp_names"), {s["abbr"] for s in kr["states"]})
     ne = load_interim("natural_earth")
     srtm = load_interim("srtm15")
     wc = load_interim("worldcover")

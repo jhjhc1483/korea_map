@@ -1,6 +1,6 @@
 # koreaciv: 공개 자료로 그린 한반도 문명 지도
 
-> **작업 중(M1 완료).** 지형·경계만 한국 자료다. 도시·통계·렌즈는 아직 비어 있고, 화면 문구는 아직 대만판 그대로다. 마일스톤별 진행은 [docs/PORTING_KO.md](docs/PORTING_KO.md),
+> **작업 중(M2 완료).** 지형·경계·인구·도시는 한국 자료다. 수확량·통계 렌즈는 M3, 화면 문구 한국어화는 M6에서 한다. 마일스톤별 진행은 [docs/PORTING_KO.md](docs/PORTING_KO.md),
 > 전체 계획은 [koreaciv_구현스펙.md](koreaciv_구현스펙.md)에 있다.
 
 Andrej Karpathy의 [usaciv](https://karpathy.ai/usaciv/)(MIT)를 대만판 [taiwanciv](https://github.com/i-am-alvin/taiwanciv)(MIT)를

@@ -27,13 +27,14 @@ REFERENCE_DATE = "2026-10-01"  # 기준일: the administrative divisions the map
 THIN_DEG = 0.0005  # drop ring vertices closer than this to the last kept one (~50 m; hexes are 3 km)
 GENERAL_GU = re.compile(r"^(?P<city>.+시)(?P<gu>.+구)$")  # 일반구 names are written "수원시장안구"
 # 시도 short names (약칭): drop the suffix, then two-character abbreviations for 충청/전라/경상 + 북/남 provinces.
-SIDO_SUFFIX = re.compile(r"(통합특별시|특별자치시|특별자치도|특별시|광역시|도)$")
+SIDO_SUFFIX = re.compile(r"(통합특별시|특별자치시|특별자치도|특별시|광역시|직할시|시|도)$")
 
 
 def short_name(sido: str) -> str:
-    """서울특별시 → 서울, 충청북도 → 충북, 전남광주통합특별시 → 전남광주, 강원특별자치도 → 강원."""
+    """서울특별시 → 서울, 충청북도 → 충북, 전남광주통합특별시 → 전남광주, 강원특별자치도 → 강원, 평양시 → 평양."""
     s = SIDO_SUFFIX.sub("", sido)
-    return s[0] + s[2] if len(s) == 3 else s
+    plain_do = sido.endswith("도") and not sido.endswith("특별자치도")
+    return s[0] + s[2] if plain_do and len(s) == 3 else s
 
 
 def thin(ring: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -108,7 +109,7 @@ class KrBoundaries(Source):
             "codes": {"sgg_mois_to_stat": dict(sorted(code_pairs.items()))},
             "rules": {
                 "general_gu": "일반구(이름이 '…시…구', 예: 수원시장안구)는 코드 끝자리를 0으로 바꾼 소속 시로 합친다.",
-                "abbr": "시도 약칭: 접미사(특별시·광역시·특별자치시·특별자치도·통합특별시·도)를 떼고, 세 글자가 남으면 "
-                        "첫째·셋째 글자(충청북 → 충북).",
+                "abbr": "시도 약칭: 접미사(특별시·광역시·특별자치시·특별자치도·통합특별시·직할시·시·도)를 떼고, 「…도」에서 세 "
+                        "글자가 남으면 첫째·셋째 글자(충청북 → 충북).",
             },
         }

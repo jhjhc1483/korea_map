@@ -56,8 +56,8 @@ class UnexpectedContentError(RuntimeError):
     """The server answered 200 but with an HTML page instead of the expected file."""
 
 
-def _request(url: str, method: str = "GET", headers: dict | None = None) -> urllib.request.Request:
-    return urllib.request.Request(url, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})})
+def _request(url: str, method: str = "GET", headers: dict | None = None, data: bytes | None = None) -> urllib.request.Request:
+    return urllib.request.Request(url, data=data, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})})
 
 
 def _retryable(exc: BaseException) -> bool:
@@ -92,15 +92,17 @@ def read_manifest(source_id: str) -> dict:
     return json.loads(p.read_text()) if p.exists() else {}
 
 
-def _fetch_to(url: str, tmp: Path, timeout: int, headers: dict | None, expect_binary: bool) -> tuple[str, int]:
-    """One download attempt into `tmp`. Returns (sha256 hex, size).
+def _fetch_to(url: str, tmp: Path, timeout: int, headers: dict | None, expect_binary: bool,
+              data: bytes | None = None) -> tuple[str, int]:
+    """One download attempt into `tmp` (a POST of `data` when given). Returns (sha256 hex, size).
 
     A body shorter than the declared Content-Length (connection cut mid-transfer)
     raises ConnectionError, so the attempt is retried instead of cached.
     """
     digest = hashlib.sha256()
     size = 0
-    with _open(_request(url, headers=headers), timeout) as resp:
+    req = _request(url, "POST" if data is not None else "GET", headers, data)
+    with _open(req, timeout) as resp:
         ctype = (resp.headers.get("Content-Type") or "").lower()
         length = resp.headers.get("Content-Length")
         identity = not resp.headers.get("Content-Encoding")
@@ -176,6 +178,18 @@ def download(
     """
     return _download_with(
         source_id, url, rel_path, lambda tmp: _fetch_to(url, tmp, timeout, headers, expect_binary), force=force
+    )
+
+
+def download_post(
+    source_id: str, url: str, rel_path: str, data: bytes, *, force: bool = False, timeout: int = 600,
+    content_type: str = "application/x-www-form-urlencoded; charset=UTF-8",
+) -> Path:
+    """Like download(), for a file a form POST returns. The manifest records the form fields with the URL."""
+    headers = {"Content-Type": content_type}
+    return _download_with(
+        source_id, url, rel_path, lambda tmp: _fetch_to(url, tmp, timeout, headers, True, data), force=force,
+        extra={"post": data.decode("ascii", "replace")},
     )
 
 

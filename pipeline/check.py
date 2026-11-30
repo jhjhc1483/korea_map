@@ -61,7 +61,10 @@ CITY_RANK_BASE = ["population", "gdp", "gdp_per_capita", "growth"]
 PEERS = 5
 COUNTY_FORMATS = (LENS_FORMATS - {"category"}) | {"text", "km2"}  # categorical county columns are "text"
 COUNTY_TEXT = ["geoid", "name", "state", "cbsa"]
-NOT_ADDITIVE = {"oil", "gas"}  # resource types whose item values are play areas (summary value is null)
+NOT_ADDITIVE = {"oil", "gas"}
+# Korean ids: a 시도 (11), a 시군구 (11110) or a North Korean OCHA county (KP0910); counties are the last two.
+CITY_ID = re.compile(r"\d{2}|\d{5}|KP\d{4}")
+COUNTY_ID = re.compile(r"\d{5}|KP\d{4}")  # resource types whose item values are play areas (summary value is null)
 
 
 # ---------------------------------------------------------------- reporting
@@ -310,9 +313,9 @@ def check_cities(r: Report, cities, ctx: dict | None, yield_keys=YIELD_KEYS) -> 
     dup = [i for i, k in ids.items() if k > 1]
     if dup:
         r.fail(f"cities.json: duplicate ids {_sample(dup)}")
-    bad_id = [c.get("id") for c in cities if not (isinstance(c.get("id"), str) and re.fullmatch(r"\d{5}", c["id"]))]
+    bad_id = [c.get("id") for c in cities if not (isinstance(c.get("id"), str) and CITY_ID.fullmatch(c["id"]))]
     if bad_id:
-        r.fail(f"cities.json: ids must be 5-digit COUNTYCODE strings: {_sample(bad_id)}")
+        r.fail(f"cities.json: ids must be a 시도 code, a 시군구 code or an OCHA county P-code: {_sample(bad_id)}")
     pops = [c.get("population") for c in cities]
     if any(not is_num(p) or p <= 0 for p in pops):
         r.fail("cities.json: every city needs a positive population")
@@ -320,7 +323,7 @@ def check_cities(r: Report, cities, ctx: dict | None, yield_keys=YIELD_KEYS) -> 
         r.fail("cities.json: not sorted by population, descending")
     capitals = [c.get("name") for c in cities if c.get("capital") is True]
     if len(capitals) != 1:
-        r.warn(f"cities.json: expected exactly one capital (臺北市), found {capitals}")
+        r.warn(f"cities.json: expected exactly one capital (서울특별시), found {capitals}")
     n = ctx["n"] if ctx else None
     abbrs = {s.get("abbr") for s in ctx["states"] if isinstance(s, dict)} if ctx and ctx["states"] else None
     for c in cities:
@@ -358,8 +361,8 @@ def _check_city_view(r: Report, what: str, c: dict, ctx: dict | None, ids: set) 
         if owner and any(not 0 <= v < ctx["n"] or owner[v] < 0 for v in fp):
             r.fail(f"{what}: footprint has cells that are not Korean land")
     cs = c.get("counties")
-    if not (isinstance(cs, list) and all(isinstance(g, str) and re.fullmatch(r"\d{8}", g) for g in cs)):
-        r.fail(f"{what}: counties must be a list of 8-digit TOWNCODE strings")
+    if not (isinstance(cs, list) and all(isinstance(g, str) and COUNTY_ID.fullmatch(g) for g in cs)):
+        r.fail(f"{what}: counties must be a list of 시군구 codes or OCHA county P-codes")
     ps = c.get("pop_series")
     if ps is not None and not (isinstance(ps, dict) and ps and all(re.fullmatch(r"\d{4}", str(y)) for y in ps)
                                and all(v is None or (is_num(v) and v > 0) for v in ps.values())):
@@ -674,7 +677,7 @@ def check_counties(r: Report, doc, ctx: dict | None, city_ids: set | None) -> No
                     errs[f"{k} not text"] += 1
             elif not is_num(v) or (fmt[k] == "pct" and not 0 <= v <= 1) or (k in ("population", "land_km2", "density") and v < 0):
                 errs[f"{k} out of range"] += 1
-        if not (isinstance(rec["geoid"], str) and re.fullmatch(r"\d{8}", rec["geoid"])):
+        if not (isinstance(rec["geoid"], str) and COUNTY_ID.fullmatch(rec["geoid"])):
             errs["geoid not 5 digits"] += 1
         if city_ids is not None and rec["cbsa"] is not None and rec["cbsa"] not in city_ids:
             errs["cbsa not a cities.json id"] += 1
